@@ -1,6 +1,6 @@
 // Process GitHub data for time travel visualization
 
-import { format, parseISO, differenceInDays } from 'date-fns';
+import { format, parseISO, differenceInDays, getYear } from 'date-fns';
 
 export const processRepoData = (data) => {
   const { repoInfo, commits, contributors, languages } = data;
@@ -38,6 +38,15 @@ export const processRepoData = (data) => {
   // Hot files (most frequently changed)
   const hotFiles = analyzeHotFiles(commits);
 
+  // Year-over-year comparison
+  const yearlyComparison = analyzeYearlyComparison(commits);
+
+  // Code frequency analysis
+  const codeFrequency = analyzeCodeFrequency(commits);
+
+  // Contributor network data
+  const contributorNetwork = analyzeContributorNetwork(contributors, commits);
+
   return {
     repo: {
       name: repoInfo.name,
@@ -55,6 +64,9 @@ export const processRepoData = (data) => {
     hourActivity,
     growth,
     hotFiles,
+    yearlyComparison,
+    codeFrequency,
+    contributorNetwork,
     stats: {
       totalCommits: commits.length,
       totalContributors: contributors.length,
@@ -194,4 +206,144 @@ const analyzeHotFiles = (commits) => {
     }))
     .sort((a, b) => b.changes - a.changes)
     .slice(0, 10);
+};
+
+// Analyze year-over-year comparison
+const analyzeYearlyComparison = (commits) => {
+  if (commits.length === 0) return null;
+
+  const yearlyData = new Map();
+  
+  commits.forEach(commit => {
+    const year = getYear(parseISO(commit.commit.author.date));
+    if (!yearlyData.has(year)) {
+      yearlyData.set(year, {
+        year,
+        commits: 0,
+        authors: new Set(),
+      });
+    }
+    const yearData = yearlyData.get(year);
+    yearData.commits++;
+    yearData.authors.add(commit.commit.author.name);
+  });
+
+  const years = Array.from(yearlyData.values())
+    .map(data => ({
+      year: data.year,
+      commits: data.commits,
+      authors: data.authors.size,
+    }))
+    .sort((a, b) => a.year - b.year);
+
+  // Calculate year-over-year growth
+  const comparison = years.map((year, index) => {
+    if (index === 0) {
+      return { ...year, growth: 0 };
+    }
+    const prevYear = years[index - 1];
+    const growth = prevYear.commits > 0 
+      ? Math.round(((year.commits - prevYear.commits) / prevYear.commits) * 100)
+      : 0;
+    return { ...year, growth };
+  });
+
+  return comparison;
+};
+
+// Analyze code frequency (commits per week)
+const analyzeCodeFrequency = (commits) => {
+  if (commits.length === 0) return null;
+
+  const weeklyData = new Map();
+  
+  commits.forEach(commit => {
+    const date = parseISO(commit.commit.author.date);
+    const weekKey = format(date, 'yyyy-ww'); // Year-Week
+    weeklyData.set(weekKey, (weeklyData.get(weekKey) || 0) + 1);
+  });
+
+  const frequency = Array.from(weeklyData.entries())
+    .map(([week, commits]) => ({
+      week,
+      commits,
+    }))
+    .sort((a, b) => a.week.localeCompare(b.week))
+    .slice(-52); // Last 52 weeks
+
+  // Calculate stats
+  const commitCounts = Array.from(weeklyData.values());
+  const avgCommitsPerWeek = commitCounts.length > 0
+    ? (commitCounts.reduce((sum, count) => sum + count, 0) / commitCounts.length).toFixed(1)
+    : 0;
+  const maxCommitsWeek = Math.max(...commitCounts, 0);
+  const minCommitsWeek = Math.min(...commitCounts.filter(c => c > 0), 0);
+
+  return {
+    frequency,
+    avgCommitsPerWeek,
+    maxCommitsWeek,
+    minCommitsWeek,
+    totalWeeks: commitCounts.length,
+  };
+};
+
+// Analyze contributor network
+const analyzeContributorNetwork = (contributors, commits) => {
+  if (commits.length === 0) return null;
+
+  // Build connections between contributors (simplified)
+  const network = {
+    nodes: contributors.slice(0, 20).map((c, index) => ({
+      id: c.login,
+      name: c.login,
+      avatar: c.avatar_url,
+      contributions: c.contributions,
+      size: Math.min(50, 20 + (c.contributions / 10)),
+    })),
+    links: [],
+  };
+
+  // Analyze commit patterns to find potential collaborations
+  const commitsByMonth = new Map();
+  
+  commits.forEach(commit => {
+    const month = format(parseISO(commit.commit.author.date), 'yyyy-MM');
+    if (!commitsByMonth.has(month)) {
+      commitsByMonth.set(month, new Set());
+    }
+    const author = commit.commit.author.name;
+    commitsByMonth.get(month).add(author);
+  });
+
+  // Create links based on monthly collaboration
+  const collaborations = new Map();
+  
+  commitsByMonth.forEach((authors) => {
+    const authorArray = Array.from(authors);
+    for (let i = 0; i < authorArray.length; i++) {
+      for (let j = i + 1; j < authorArray.length; j++) {
+        const key = [authorArray[i], authorArray[j]].sort().join('|||');
+        collaborations.set(key, (collaborations.get(key) || 0) + 1);
+      }
+    }
+  });
+
+  // Add top collaborations as links
+  const topCollaborations = Array.from(collaborations.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 30);
+
+  topCollaborations.forEach(([key, strength]) => {
+    const [source, target] = key.split('|||');
+    if (network.nodes.find(n => n.name === source) && network.nodes.find(n => n.name === target)) {
+      network.links.push({
+        source,
+        target,
+        strength: Math.min(10, strength / 2),
+      });
+    }
+  });
+
+  return network;
 };
